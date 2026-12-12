@@ -1,0 +1,326 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<title>夸克导出</title>
+<style>
+:root { --bg:#f5f6f8; --card:#fff; --fg:#1c1e21; --sub:#6b7280; --line:#e4e6ea;
+  --acc:#3b82f6; --acc2:#2563eb; --ok:#10b981; --err:#ef4444; }
+@media (prefers-color-scheme: dark) {
+  :root { --bg:#15171a; --card:#1f2226; --fg:#e6e8ea; --sub:#8b929b; --line:#303438;
+    --acc:#60a5fa; --acc2:#3b82f6; --ok:#34d399; --err:#f87171; } }
+* { box-sizing:border-box; margin:0; -webkit-tap-highlight-color:transparent; }
+body { background:var(--bg); color:var(--fg); font:15px/1.6 -apple-system, system-ui, sans-serif;
+  padding:12px 12px calc(84px + env(safe-area-inset-bottom)); max-width:640px; margin:0 auto; }
+.card { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:12px 14px; margin-bottom:10px; }
+h1 { font-size:18px; font-weight:700; display:flex; align-items:center; gap:8px; }
+.dot { width:10px; height:10px; border-radius:50%; background:var(--sub); }
+.dot.on { background:var(--ok); box-shadow:0 0 8px var(--ok); }
+.sub { color:var(--sub); font-size:12px; }
+input[type=text] { width:100%; padding:10px 12px; border:1px solid var(--line); border-radius:9px;
+  background:var(--bg); color:var(--fg); outline:none; font-size:15px; margin:4px 0; }
+input[type=text]:focus { border-color:var(--acc); }
+.row { display:flex; gap:8px; align-items:center; }
+button { padding:10px 16px; border:none; border-radius:9px; background:var(--acc); color:#fff;
+  font-size:15px; font-weight:600; }
+button.big { width:100%; padding:14px; font-size:16px; }
+button.ghost { background:transparent; color:var(--sub); border:1px solid var(--line); font-weight:500; }
+button:disabled { opacity:.4; }
+.crumb { padding:2px 0 8px; color:var(--sub); font-size:13px; }
+.item { display:flex; align-items:center; gap:10px; padding:11px 4px; border-top:1px solid var(--line); }
+.item:first-of-type { border-top:none; }
+.item .nm { flex:1; word-break:break-all; font-size:14px; }
+.item .nm.dir { color:var(--acc); }
+.item .sz { color:var(--sub); font-size:12px; white-space:nowrap; }
+#bar { position:fixed; left:0; right:0; bottom:0; background:var(--card); border-top:1px solid var(--line);
+  padding:10px 14px calc(10px + env(safe-area-inset-bottom)); display:none; gap:8px; }
+#bar .inner { display:flex; gap:8px; max-width:616px; margin:0 auto; align-items:center; }
+#log { font:12px/1.8 Menlo, monospace; white-space:pre-wrap; word-break:break-all;
+  max-height:180px; overflow-y:auto; background:var(--bg); border-radius:8px; padding:8px 10px; margin-top:8px; }
+.spin { display:inline-block; width:14px; height:14px; border:2px solid var(--line);
+  border-top-color:var(--acc); border-radius:50%; animation:r .8s linear infinite; vertical-align:-2px; }
+@keyframes r { to { transform:rotate(360deg); } }
+.hide { display:none; }
+.done-note { color:var(--ok); font-weight:600; margin-top:6px; }
+</style>
+</head>
+<body>
+
+<div class="card">
+  <h1>夸克导出 <span class="tag" onclick="showDiag()">v1.4</span> <span class="dot" id="dot"></span><span class="sub" id="loginTxt"></span></h1>
+  <div class="sub" id="stageTxt" style="margin-top:2px">启动中…</div>
+  <div class="sub hide" id="nlog" style="margin-top:4px;white-space:pre-wrap;font:11px/1.5 Menlo,monospace;color:var(--sub)"></div>
+  <button class="big hide" id="btnLogin" onclick="showLogin()">登录夸克账号</button>
+</div>
+
+<div class="card hide" id="inputCard">
+  <div class="row">
+    <input type="text" id="url" placeholder="pan.quark.cn/s/…(可含 ?pwd=)" spellcheck="false" autocapitalize="off" autocorrect="off">
+  </div>
+  <div class="row">
+    <input type="text" id="pwd" placeholder="提取码(链接带 ?pwd= 可不填)" style="flex:1">
+    <button id="btnParse" onclick="parse()">解析</button>
+  </div>
+</div>
+
+<div class="card hide" id="listCard">
+  <div class="crumb" id="crumb"></div>
+  <div id="list"></div>
+</div>
+
+<div class="card hide" id="runCard">
+  <div id="runState"></div>
+  <div id="log"></div>
+  <div id="doneNote" class="done-note hide"></div>
+</div>
+
+<div id="bar"><div class="inner">
+  <button class="ghost" onclick="tick(true)">全选</button>
+  <button class="ghost" onclick="tick(false)">清空</button>
+  <span class="sub" id="cnt" style="margin-left:auto">已选 0</span>
+  <button id="btnRun" onclick="run()">导出</button>
+</div></div>
+
+<script>
+const $ = id => document.getElementById(id);
+const API = 'https://drive-pc.quark.cn/1/clouddrive';
+let stoken = '', pwdId = '', passcode = '', title = '', curDir = '0';
+let dirStack = [], files = [], running = false;
+
+/* ---------- 原生桥(双通道:messageHandler 优先,失败自动降级 qkbridge:// 导航拦截) ---------- */
+let IN_APP = false;
+function bridgeSend(obj) {
+  try { window.webkit.messageHandlers.uiBridge.postMessage(obj); return; } catch (e) {}
+  try {
+    const qs = Object.entries(obj).map(([k, v]) =>
+      k + '=' + encodeURIComponent(typeof v === 'object' ? JSON.stringify(v) : v)).join('&');
+    location.href = 'qkbridge://' + (obj.cmd || 'msg') + (qs ? '?' + qs : '');
+  } catch (e2) {}
+}
+window.__stage = s => { try { $('stageTxt').textContent = s; } catch (e) {} };
+window.__fatal = s => {
+  try {
+    $('stageTxt').innerHTML = '<span style="color:#ef4444">页面加载失败:' + esc(String(s)) + '</span>';
+    $('nlog').classList.remove('hide');
+  } catch (e) {}
+};
+window.__nlog = s => {
+  try {
+    const el = $('nlog');
+    const lines = el.textContent.split('\n').filter(x => x);
+    lines.push(String(s));
+    el.textContent = lines.slice(-6).join('\n');
+    el.classList.remove('hide');
+  } catch (e) {}
+};
+window.__handshake = () => {
+  __stage('桥握手中…');
+  bridgeSend({ cmd: 'probe' });
+  setTimeout(() => {
+    if (!IN_APP) __stage('⚠ 原生桥未就绪:点 v1.4 标签截图此页发回');
+  }, 2500);
+};
+window.__pong = () => {
+  IN_APP = true;
+  __stage('桥已连通 ✔ [' + location.protocol + (IN_APP ? ' · ' + (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.uiBridge ? 'handler' : '导航') + ' 通道]' : ']'));
+  bridgeSend({ cmd: 'loginState' });
+};
+function showDiag() {
+  alert('版本 v1.4\n位置: ' + location.href.slice(0, 60) +
+    '\n桥: ' + (IN_APP ? '已连通' : '未连通') +
+    '\n日志:\n' + (($('nlog').textContent || '(无)').slice(-300)));
+}
+__stage('页面脚本已运行');
+__handshake();
+let callSeq = 1; const calls = {};
+function bridgeFetch(url, opts) {
+  if (!IN_APP) return new Promise(() => {});
+  return new Promise(res => {
+    const id = 'c' + (callSeq++);
+    calls[id] = res;
+    bridgeSend({ cmd: 'fetch', callId: id, url, opts: JSON.stringify(opts) });
+  });
+}
+window.__bridgeResult = function(id, json) {
+  const r = calls[id]; if (!r) return;
+  delete calls[id]; r(typeof json === 'string' ? JSON.parse(json) : json);
+};
+window.__onLogin = function(ok) {
+  $('dot').classList.add('on');
+  $('loginTxt').textContent = '已登录';
+  $('btnLogin').classList.add('hide');
+  $('inputCard').classList.remove('hide');
+};
+window.__dlEvent = function(name, pct, info) {
+  if (pct < 0) { log(`✘ ${name} ${info}`); fail++; nextDl(); return; }
+  if (info === 'done') { log(`✔ ${name}`); done++; nextDl(); return; }
+  log(`↓ ${name} ${pct.toFixed(0)}%`, true);
+};
+function showLogin() { if (IN_APP) bridgeSend({ cmd:'showLogin' }); }
+bridgeSend({ cmd:'loginState' });
+
+/* ---------- API ---------- */
+async function apiGet(path) {
+  const r = await bridgeFetch(API + path, { method:'GET' });
+  return JSON.parse(r.body);
+}
+async function apiPost(path, bodyObj) {
+  const r = await bridgeFetch(API + path, {
+    method:'POST', headers:{ 'Content-Type':'application/json;charset=UTF-8' },
+    body: JSON.stringify(bodyObj)
+  });
+  return JSON.parse(r.body);
+}
+function check(j) { if (j.code !== 0) throw new Error(j.message || ('code=' + j.code)); return j.data; }
+
+async function parse() {
+  if (running) return;
+  const url = $('url').value.trim(), pwd = $('pwd').value.trim();
+  const m = url.match(/pan\.quark\.cn\/s\/([A-Za-z0-9_-]+)/);
+  if (!m) { alert('链接格式不对'); return; }
+  pwdId = m[1];
+  passcode = (pwd || (url.match(/[?&]pwd=([A-Za-z0-9]+)/) || [])[1] || '');
+  $('btnParse').disabled = true; $('btnParse').textContent = '解析中';
+  try {
+    const d = check(await apiPost('/share/sharepage/token?pr=ucpro&fr=pc',
+      { pwd_id: pwdId, passcode: passcode }));
+    stoken = d.stoken;
+    curDir = '0'; dirStack = [];
+    await enterDir('0');
+  } catch (e) { alert('解析失败:' + e.message); }
+  $('btnParse').disabled = false; $('btnParse').textContent = '解析';
+}
+
+async function enterDir(fid) {
+  const d = check(await apiGet(`/share/sharepage/detail?pr=ucpro&fr=pc&pwd_id=${pwdId}&stoken=${encodeURIComponent(stoken)}&pdir_fid=${fid}&_page=1&_size=200&_fetch_banner=0&_fetch_share=0&_fetch_total=1&_sort=file_type:asc,file_name:asc`));
+  title = d.share_title || title;
+  files = (d.list || []).map(f => ({
+    fid: f.fid, name: f.file_name, file: !!f.file, size: f.size || 0, cnt: f.dir_file_count || 0
+  }));
+  renderList();
+}
+
+function renderList() {
+  $('listCard').classList.remove('hide');
+  $('crumb').textContent = (title || '分享') + (dirStack.length ? ' / ' + dirStack.map(x => x.name).join(' / ') : '');
+  $('list').innerHTML = files.map((f, i) => `
+    <div class="item">
+      <input type="checkbox" data-i="${i}" onchange="cnt()">
+      <span class="nm ${f.file ? '' : 'dir'}" onclick="openItem(${i})">${f.file ? '📄' : '📁'} ${esc(f.name)}</span>
+      <span class="sz">${f.file ? fmt(f.size) : f.cnt + ' 项'}</span>
+    </div>`).join('');
+  $('bar').style.display = 'block';
+  cnt();
+}
+async function openItem(i) {
+  if (running) return;
+  const f = files[i];
+  if (!f.file) {
+    dirStack.push({ fid: curDir });
+    $('list').innerHTML = '<div class="sub">加载中…</div>';
+    try { curDir = f.fid; await enterDir(f.fid); } catch (e) { alert(e.message); dirStack.pop(); }
+  }
+}
+function back() {
+  if (running || !dirStack.length) return;
+  curDir = dirStack[dirStack.length - 1].fid;
+  dirStack.pop();
+  enterDir(curDir).catch(e => alert(e.message));
+}
+function tick(v) { document.querySelectorAll('#list input[type=checkbox]').forEach(c => c.checked = v); cnt(); }
+function cnt() {
+  const n = document.querySelectorAll('#list input[type=checkbox]:checked').length;
+  $('cnt').textContent = '已选 ' + n;
+  return n;
+}
+
+/* ---------- 导出:转存 → task 拿新 fid → 直链 → 原生下载 → 删副本 ---------- */
+let done = 0, fail = 0, dlQueue = [], dlBusy = false;
+
+async function run() {
+  if (running) return;
+  const picks = [];
+  document.querySelectorAll('#list input[type=checkbox]:checked').forEach(c => picks.push(files[+c.dataset.i]));
+  if (!picks.length) { alert('先勾选'); return; }
+  running = true; $('btnRun').disabled = true;
+  $('runCard').classList.remove('hide'); $('doneNote').classList.add('hide');
+  done = 0; fail = 0; dlQueue = [];
+  try {
+    /* 1. 转存到网盘根目录 */
+    log(`① 转存 ${picks.length} 项…`);
+    const fids = picks.map(p => p.fid);
+    const sd = check(await apiPost('/share/sharepage/save?pr=ucpro&fr=pc', {
+      fid_list: fids, fid_token: stoken, to_pdir_fid: '0', pwd_id: pwdId, stoken: stoken
+    }));
+    const taskId = sd.task_id;
+
+    /* 2. 轮询任务,save_as_top_fids 与 fid_list 顺序对应 */
+    let newFids = null;
+    for (let i = 1; i <= 40; i++) {
+      await sleep(800);
+      const td = check(await apiGet(`/task?pr=ucpro&fr=pc&task_id=${taskId}&retry_index=${i}`));
+      if (td.status === 2) {
+        newFids = (td.save_as && td.save_as.save_as_top_fids) || null;
+        break;
+      }
+    }
+    if (!newFids) throw new Error('转存任务未完成');
+    log('   转存完成');
+
+    /* 3. 直链 */
+    log('② 获取直链…');
+    const dl = check(await apiPost('/file/download?pr=ucpro&fr=pc', { fids: newFids }));
+    const items = (Array.isArray(dl) ? dl : []).filter(x => x.download_url);
+    log(`   ${items.length} 个文件`);
+    for (const it of items) dlQueue.push({ name: it.file_name, url: it.download_url, fid: it.fid });
+    dlBusy = false; nextDl();
+
+    /* 4. 清理网盘副本(下载不依赖副本,可先删) */
+    log('③ 清理网盘转存副本…');
+    try { await apiPost('/file/delete?pr=ucpro&fr=pc', { action_type: 2, filelist: newFids }); } catch (e) { log('   副本删除失败(不影响下载,可稍后在网盘手动删)'); }
+  } catch (e) {
+    log('✘ ' + e.message);
+    running = false; $('btnRun').disabled = false; $('btnRun').textContent = '导出';
+    return;
+  }
+}
+
+function nextDl() {
+  if (dlBusy || !dlQueue.length) {
+    if (!dlQueue.length && !dlBusy && running) finish();
+    return;
+  }
+  dlBusy = true;
+  const it = dlQueue.shift();
+  if (!IN_APP) { log('✘ 预览模式:无下载能力'); dlBusy = false; fail++; nextDl(); return; }
+  bridgeSend({ cmd:'download', url: it.url, name: it.name });
+}
+
+function finish() {
+  running = false;
+  $('btnRun').disabled = false; $('btnRun').textContent = '导出';
+  $('runState').innerHTML = (fail ? `完成,失败 ${fail} 个` : '完成 ✔');
+  $('doneNote').classList.remove('hide');
+  $('doneNote').textContent = `文件已存到「文件」App → 我的 iPhone → QuarkLink(${done} 个)`;
+}
+
+/* ---------- 工具 ---------- */
+let lastLine = '';
+function log(s, replace) {
+  const el = $('log');
+  if (replace && lastLine === s) return;
+  el.textContent += s + '\n'; lastLine = s;
+  el.scrollTop = el.scrollHeight;
+}
+function sleep(ms) { return new Promise(r => setTimeout(r, ms)); }
+function esc(s) { return (s || '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+function fmt(n) {
+  if (n >= 1 << 30) return (n / (1 << 30)).toFixed(2) + ' GB';
+  if (n >= 1 << 20) return (n / (1 << 20)).toFixed(1) + ' MB';
+  if (n >= 1024) return (n / 1024).toFixed(1) + ' KB';
+  return n + ' B';
+}
+</script>
+</body>
+</html>

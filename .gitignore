@@ -1,0 +1,35 @@
+# 凭据与登录态（绝不入库）
+cookie.txt
+creds.txt
+bduss.txt
+*.keystore
+quark-skill/
+web/bduss.txt
+ios-app/openclaw/
+
+# 构建产物
+*.exe
+*.ipa
+*.apk
+*.o
+*.dSYM/
+.theos/
+build/
+downloads/
+
+# 临时抓取/探测文件
+share-page.html
+share-web.js
+guest-cookies.txt
+memory-pending.*
+
+# 通用
+node_modules/
+*.log
+.DS_Store
+Thumbs.db
+
+*.idsig
+quark-skill.zip
+android-template/
+ios-template/

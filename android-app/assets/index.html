@@ -1,0 +1,372 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<title>夸克/百度导出</title>
+<style>
+:root { --bg:#f5f6f8; --card:#fff; --fg:#1c1e21; --sub:#6b7280; --line:#e4e6ea;
+  --acc:#3b82f6; --acc2:#2563eb; --ok:#10b981; --err:#ef4444; }
+@media (prefers-color-scheme: dark) {
+  :root { --bg:#15171a; --card:#1f2226; --fg:#e6e8ea; --sub:#8b929b; --line:#303438;
+    --acc:#60a5fa; --acc2:#3b82f6; --ok:#34d399; --err:#f87171; } }
+* { box-sizing:border-box; margin:0; -webkit-tap-highlight-color:transparent; }
+body { background:var(--bg); color:var(--fg); font:15px/1.6 -apple-system, system-ui, sans-serif;
+  padding:12px 12px calc(84px + env(safe-area-inset-bottom)); max-width:640px; margin:0 auto; }
+.card { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:12px 14px; margin-bottom:10px; }
+h1 { font-size:18px; font-weight:700; display:flex; align-items:center; gap:8px; }
+.dot { width:10px; height:10px; border-radius:50%; background:var(--sub); }
+.dot.on { background:var(--ok); box-shadow:0 0 8px var(--ok); }
+.sub { color:var(--sub); font-size:12px; }
+input[type=text],input[type=password] { width:100%; padding:10px 12px; border:1px solid var(--line);
+  border-radius:9px; background:var(--bg); color:var(--fg); outline:none; font-size:15px; margin:4px 0; }
+input:focus { border-color:var(--acc); }
+.row { display:flex; gap:8px; align-items:center; }
+button { padding:10px 16px; border:none; border-radius:9px; background:var(--acc); color:#fff;
+  font-size:15px; font-weight:600; }
+button.big { width:100%; padding:14px; font-size:16px; }
+button.ghost { background:transparent; color:var(--sub); border:1px solid var(--line); font-weight:500; }
+button:disabled { opacity:.4; }
+.crumb { padding:2px 0 8px; color:var(--sub); font-size:13px; }
+.item { display:flex; align-items:center; gap:10px; padding:11px 4px; border-top:1px solid var(--line); }
+.item:first-of-type { border-top:none; }
+.item .nm { flex:1; word-break:break-all; font-size:14px; }
+.item .nm.dir { color:var(--acc); }
+.item .sz { color:var(--sub); font-size:12px; white-space:nowrap; }
+#bar { position:fixed; left:0; right:0; bottom:0; background:var(--card); border-top:1px solid var(--line);
+  padding:10px 14px calc(10px + env(safe-area-inset-bottom)); display:none; }
+#bar .inner { display:flex; gap:8px; max-width:616px; margin:0 auto; align-items:center; }
+#log { font:12px/1.8 Menlo, monospace; white-space:pre-wrap; word-break:break-all;
+  max-height:200px; overflow-y:auto; background:var(--bg); border-radius:8px; padding:8px 10px; margin-top:8px; }
+.spin { display:inline-block; width:14px; height:14px; border:2px solid var(--line);
+  border-top-color:var(--acc); border-radius:50%; animation:r .8s linear infinite; vertical-align:-2px; }
+@keyframes r { to { transform:rotate(360deg); } }
+.hide { display:none; }
+.done-note { color:var(--ok); font-weight:600; margin-top:6px; }
+.tag { font-size:11px; padding:2px 8px; border-radius:8px; background:var(--bg); color:var(--sub); }
+</style>
+</head>
+<body>
+
+<div class="card">
+  <h1>夸克/百度导出 <span class="dot" id="dot"></span><span class="sub" id="stateTxt">游客模式(免登录)</span></h1>
+  <div class="row" style="margin-top:2px">
+    <span class="sub" id="credLbl" style="cursor:pointer" onclick="credToggle()">凭据(可选,下载完整文件用)▸</span>
+  </div>
+  <div class="hide" id="credRow">
+    <input type="password" id="qkCookie" placeholder="夸克 Cookie(登录 pan.quark.cn → F12 复制整串)">
+    <input type="password" id="bduss" placeholder="百度 Cookie(含 BDUSS,登录 pan.baidu.com → F12)">
+    <button class="ghost" style="width:100%" onclick="credSave()">保存凭据</button>
+  </div>
+  <div class="row" style="margin-top:8px">
+    <input type="text" id="url" placeholder="pan.quark.cn/s/… 或 pan.baidu.com/s/…(可含?pwd=)" spellcheck="false" autocapitalize="off">
+  </div>
+  <div class="row">
+    <input type="text" id="pwd" placeholder="提取码" style="flex:1">
+    <button id="btnParse" onclick="parse()">解析</button>
+  </div>
+</div>
+
+<div class="card hide" id="listCard">
+  <div class="crumb" id="crumb"></div>
+  <div id="list"></div>
+</div>
+
+<div class="card hide" id="runCard">
+  <div id="runState"></div>
+  <div id="log"></div>
+  <div id="doneNote" class="done-note hide"></div>
+</div>
+
+<div id="bar"><div class="inner">
+  <button class="ghost" onclick="tick(true)">全选</button>
+  <button class="ghost" onclick="tick(false)">清空</button>
+  <span class="sub" id="cnt" style="margin-left:auto">已选 0</span>
+  <button id="btnRun" onclick="run()">导出</button>
+</div></div>
+
+<script>
+const $ = id => document.getElementById(id);
+const UA_BROWSER = 'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36';
+const UA_CLIENT = 'quark-cloud-drive/3.20.0 Chrome/112.0.5615.165 Electron/24.1.3.8';
+let stoken = '', pwdId = '', passcode = '', title = '', curDir = '0', isBaidu = false;
+let dirStack = [], files = [], running = false;
+let qkCookie = localStorage.getItem('qkCookie') || '';
+let bduss = localStorage.getItem('bduss') || '';
+
+$('dot').classList.toggle('on', true);
+if (qkCookie) $('stateTxt').textContent = '夸克Cookie已存';
+function credToggle() { $('credRow').classList.toggle('hide'); }
+function credSave() {
+  qkCookie = $('qkCookie').value.trim();
+  bduss = $('bduss').value.trim();
+  localStorage.setItem('qkCookie', qkCookie);
+  localStorage.setItem('bduss', bduss);
+  $('credRow').classList.add('hide');
+  $('stateTxt').textContent = qkCookie ? '夸克Cookie已存' : '游客模式(免登录)';
+  log('凭据已保存(本地 localStorage)');
+}
+
+/* ---------- 原生桥 ---------- */
+let callSeq = 1; const calls = {};
+function bridgeFetch(url, opts) {
+  const headers = Object.entries(opts.headers || {}).map(([k, v]) => k + ': ' + v).join('\n');
+  return new Promise(res => {
+    const id = 'c' + (callSeq++);
+    calls[id] = res;
+    nativeBridge.fetch(id, url, opts.method || 'GET', headers, opts.body || '');
+  });
+}
+window.__bridgeResult = function(id, r) {
+  const cb = calls[id]; if (!cb) return;
+  delete calls[id];
+  try { r.body = JSON.parse(r.body); } catch {}
+  cb(r);
+};
+
+/* 请求包装:夸克带(可选)Cookie,百度带(可选)白名单 */
+function bdPick(raw) {
+  const ok = ['BDUSS','STOKEN','BAIDUID','BDUSS_BFESS','BAIDUID_BFESS','PTOKEN','PSTM','BIDUPSID','H_PS_PSSID','PSINO','ndut_fmt','PANWEB','PANPSC'];
+  return (raw || '').split(';').map(s => s.trim()).filter(s => {
+    const k = s.split('=')[0]; return k && ok.includes(k) && k !== 'BDCLND';
+  }).join('; ');
+}
+async function api(url, opts = {}) {
+  const o = { ...opts, headers: { ...opts.headers } };
+  const isBdApi = /baidu\.com/.test(url);
+  if (isBdApi) {
+    if (bduss) o.headers['Cookie'] = bdPick(bduss);
+  } else {
+    o.headers['Referer'] = 'https://pan.quark.cn/';
+    o.headers['Origin'] = 'https://pan.quark.cn';
+    if (qkCookie) o.headers['Cookie'] = qkCookie;
+  }
+  const r = await bridgeFetch(url, o);
+  if (!r.ok && r.error) throw new Error(r.error);
+  if (!r.body) throw new Error('响应解析失败');
+  return r.body;
+}
+
+/* ---------- 夸克 API(游客优先) ---------- */
+const QK = 'https://drive-pc.quark.cn/1/clouddrive';
+const jsonH = { 'Content-Type': 'application/json;charset=UTF-8', 'Accept': 'application/json, text/plain, */*' };
+
+async function qkToken(pwd, code) {
+  const j = await api(QK + '/share/sharepage/token?pr=ucpro&fr=pc',
+    { method: 'POST', headers: { ...jsonH, 'User-Agent': UA_BROWSER }, body: JSON.stringify({ pwd_id: pwd, passcode: code }) });
+  if (j.code !== 0) throw new Error(j.message || ('code=' + j.code));
+  return j.data.stoken;
+}
+async function qkDetail(pwd, st, pdir) {
+  const j = await api(QK + '/share/sharepage/detail?pr=ucpro&fr=pc&pwd_id=' + pwd +
+    '&stoken=' + encodeURIComponent(st) + '&pdir_fid=' + (pdir || '0') +
+    '&_page=1&_size=100&_fetch_banner=0&_fetch_share=0&_fetch_total=1&_sort=file_type:asc,file_name:asc',
+    { headers: { 'User-Agent': UA_BROWSER } });
+  if (j.code !== 0) throw new Error(j.message || ('code=' + j.code));
+  return j.data.list || [];
+}
+/* 免转存直链:游客可过单图片;Cookie+客户端UA 全量 */
+async function qkFileDownload(pwd, st, items) {
+  const j = await api(QK + '/file/download?pr=ucpro&fr=pc&uc_param_str=&__dt=' +
+    (600 + Math.floor(Math.random() * 9000)) + '&__t=' + Date.now(),
+    { method: 'POST', headers: { ...jsonH, 'User-Agent': UA_CLIENT },
+      body: JSON.stringify({
+        fids: items.map(f => f.fid), fids_token: items.map(f => f.sft),
+        pwd_id: pwd, stoken: st }) });
+  return j;
+}
+async function qkPreview(pwd, st, f) {
+  return api(QK + '/share/sharepage/preview?pr=ucpro&fr=pc&pwd_id=' + pwd +
+    '&stoken=' + encodeURIComponent(st) + '&fid_list=' + f.fid +
+    '&fid_token_list=' + encodeURIComponent(f.sft) + '&_fetch_banner=0&_fetch_share=0&__dt=' + Date.now() + '&__t=' + Date.now(),
+    { headers: { 'User-Agent': UA_BROWSER } });
+}
+async function qkVideoPreview(pwd, st, f) {
+  return api('https://drive-h.quark.cn/1/clouddrive/share/sharepage/video_preview?pr=ucpro&fr=h5&pwd_id=' + pwd +
+    '&stoken=' + encodeURIComponent(st) + '&fid=' + f.fid +
+    '&fid_token=' + encodeURIComponent(f.sft) + '&__dt=' + Date.now() + '&__t=' + Date.now(),
+    { headers: { 'User-Agent': UA_BROWSER, 'x-clouddrive-st': st } });
+}
+
+/* ---------- 百度 API ---------- */
+function bdSurl(url) {
+  const m = (url || '').match(/pan\.baidu\.com\/s\/([A-Za-z0-9_-]+)/);
+  if (!m) return null;
+  return { full: m[1], bare: m[1].startsWith('1') ? m[1].slice(1) : m[1] };
+}
+async function bdMset(su) {
+  const r = await bridgeFetch('https://pan.baidu.com/s/' + su.full,
+    { headers: { 'User-Agent': UA_BROWSER } });
+  const html = r.body && r.body.file_list !== undefined ? '' : (r.rawBody || '');
+  return null; /* 占位——文本提取走 raw */
+}
+
+/* ---------- 解析 ---------- */
+async function parse() {
+  if (running) return;
+  const url = $('url').value.trim(), pwd = $('pwd').value.trim();
+  isBaidu = /pan\.baidu\.com/.test(url);
+  if (!isBaidu && !/pan\.quark\.cn\/s\//.test(url)) { alert('链接应为 pan.quark.cn/s/… 或 pan.baidu.com/s/…'); return; }
+  $('btnParse').disabled = true; $('btnParse').textContent = '解析中';
+  try {
+    if (isBaidu) {
+      const su = bdSurl(url);
+      if (!su) throw new Error('百度链接格式不对');
+      pwdId = su.full;
+      passcode = pwd || (url.match(/[?&]pwd=([\w]+)/) || [])[1] || '';
+      title = '百度分享';
+      /* 无码游客:抓分享页 locals.mset */
+      const r = await bridgeFetch('https://pan.baidu.com/s/' + su.full, { headers: { 'User-Agent': UA_BROWSER } });
+      const raw = (r.body && typeof r.body === 'string') ? r.body : '';
+      /* native fetch 返回 JSON 解析失败的原文在 r.body(string)——bridgeFetch 尝试 parse,失败保留 string */
+      const m = raw && raw.match(/locals\.mset\(\{[\s\S]*?\}\);/);
+      if (m) {
+        const seg = m[0].slice('locals.mset('.length, -2);
+        const fl = seg.match(/"file_list":(\[[\s\S]*\])/);
+        if (fl) {
+          files = JSON.parse(fl[1]).map(f => ({
+            fid: f.isdir ? (f.path || '') : String(f.fs_id),
+            name: f.server_filename || (f.path || '').split('/').pop(),
+            file: !f.isdir, size: f.size || 0, sft: ''
+          }));
+          showList();
+          log('免登录列出 ' + files.length + ' 项(无码游客通道)');
+          if (!bduss) log('注意:百度下载需凭据里的百度 Cookie');
+          $('btnParse').disabled = false; $('btnParse').textContent = '解析';
+          return;
+        }
+      }
+      throw new Error('游客列文件失败(带码或需 Cookie);请在凭据里粘贴百度 Cookie 后重试');
+    }
+    /* 夸克 */
+    const m = url.match(/pan\.quark\.cn\/s\/([A-Za-z0-9_-]+)/);
+    pwdId = m[1];
+    passcode = pwd || (url.match(/[?&]pwd=([\w]+)/) || [])[1] || '';
+    stoken = await qkToken(pwdId, passcode);
+    curDir = '0'; dirStack = []; title = '夸克分享';
+    const list = await qkDetail(pwdId, stoken, '0');
+    files = list.filter(f => f.file || f.dir_file_count !== undefined).map(f => ({
+      fid: f.fid, name: f.file_name, sft: f.share_fid_token || '',
+      file: !!f.file, size: f.size || 0, cat: f.category
+    }));
+    showList();
+    log('免登录列出 ' + files.length + ' 项');
+  } catch (e) { alert('解析失败:' + e.message); }
+  $('btnParse').disabled = false; $('btnParse').textContent = '解析';
+}
+
+async function openItem(i) {
+  if (running) return;
+  const f = files[i];
+  if (!f.file) {
+    if (isBaidu) { alert('百度子目录导航需 Cookie 版本,当前仅列根目录'); return; }
+    dirStack.push({ fid: curDir });
+    curDir = f.fid;
+    $('list').innerHTML = '<div class="sub">加载中…</div>';
+    try {
+      const list = await qkDetail(pwdId, stoken, curDir);
+      files = list.map(x => ({ fid: x.fid, name: x.file_name, sft: x.share_fid_token || '',
+        file: !!x.file, size: x.size || 0, cat: x.category }));
+      showList();
+    } catch (e) { alert(e.message); dirStack.pop(); curDir = dirStack.length ? dirStack[dirStack.length - 1].fid : '0'; }
+  }
+}
+
+function showList() {
+  $('listCard').classList.remove('hide');
+  $('crumb').textContent = title + (dirStack.length ? ' / ' + dirStack.length + ' 层' : '');
+  $('list').innerHTML = files.map((f, i) => `
+    <div class="item">
+      <input type="checkbox" data-i="${i}" onchange="cnt()">
+      <span class="nm ${f.file ? '' : 'dir'}" onclick="openItem(${i})">${f.file ? '📄' : '📁'} ${esc(f.name)}</span>
+      <span class="sz">${f.file ? fmt(f.size) : '目录'}</span>
+    </div>`).join('');
+  $('bar').style.display = 'block';
+  cnt();
+}
+function tick(v) { document.querySelectorAll('#list input[type=checkbox]').forEach(c => c.checked = v); cnt(); }
+function cnt() {
+  const n = document.querySelectorAll('#list input[type=checkbox]:checked').length;
+  $('cnt').textContent = '已选 ' + n;
+}
+
+/* ---------- 导出 ---------- */
+window.__dlEvent = function(name, pct, info) {
+  if (info === 'done') { log('✔ ' + name + ' 已存到 Download/QuarkLink'); done++; nextDl(); return; }
+  if (pct < 0) { log('✘ ' + name + ' ' + info); fail++; nextDl(); return; }
+  log('↓ ' + name + ' ' + pct + '%');
+};
+
+let dlQueue = [], dlBusy = false, done = 0, fail = 0;
+
+async function run() {
+  if (running) return;
+  const picks = [];
+  document.querySelectorAll('#list input[type=checkbox]:checked').forEach(c => picks.push(files[+c.dataset.i]));
+  if (!picks.length) { alert('先勾选要导出的文件'); return; }
+  if (isBaidu) { alert('百度在 App 内走转存通道较复杂,请用电脑版(8007)导出;或等我下个版本'); return; }
+  running = true; $('btnRun').disabled = true;
+  $('runCard').classList.remove('hide'); $('doneNote').classList.add('hide');
+  done = 0; fail = 0; dlQueue = [];
+  log(`① 免转存取链(游客:单图片可过;Cookie:全量)...`);
+  let links = [];
+  try {
+    const j = await qkFileDownload(pwdId, stoken, picks);
+    if (j.code === 0 && Array.isArray(j.data)) {
+      links = j.data.filter(x => x.download_url);
+      log(`   免转存直链 OK:${links.length}/${picks.length}`);
+    } else {
+      log(`   免转存被拒 code=${j.code} ${j.message || ''}`);
+      /* 游客:preview/试看;有 Cookie:不该走到这(再试 preview) */
+      log('② 走预览/试看通道(免登录)...');
+      for (const f of picks) {
+        try {
+          const isVideo = f.cat === 2 || /\.(mp4|mkv|ts|mov|avi|flv|wmv)$/i.test(f.name);
+          const j2 = isVideo ? await qkVideoPreview(pwdId, stoken, f) : await qkPreview(pwdId, stoken, f);
+          const pu = j2.data && (j2.data.preview_url || (j2.data[0] && j2.data[0].preview_url));
+          if (pu) links.push({ file_name: (isVideo ? '[试看120s] ' : '[预览] ') + f.name, download_url: pu });
+        } catch (e) { log('   ✘ ' + f.name + ': ' + e.message); }
+      }
+      log(`   预览/试看:${links.length} 条(完整原文件需凭据里的夸克 Cookie)`);
+    }
+  } catch (e) { log('✘ ' + e.message); }
+  if (!links.length) { finishRun(); return; }
+  /* 下载(客户端 UA 一致性) */
+  const headers = ['User-Agent: ' + UA_CLIENT];
+  if (qkCookie) headers.push('Cookie: ' + qkCookie);
+  for (const l of links) dlQueue.push({ name: l.file_name, url: l.download_url, headers: headers.join('\n') });
+  dlBusy = false; nextDl();
+}
+
+function nextDl() {
+  if (dlBusy || !dlQueue.length) { if (!dlQueue.length && !dlBusy) finishRun(); return; }
+  dlBusy = true;
+  const it = dlQueue.shift();
+  nativeBridge.download(it.name, it.url, it.headers);
+}
+
+function finishRun() {
+  running = false;
+  $('btnRun').disabled = false;
+  $('runState').innerHTML = fail ? `完成,失败 ${fail}` : '完成 ✔';
+  $('doneNote').classList.remove('hide');
+  $('doneNote').textContent = `已下载 ${done} 个 → 系统下载目录/QuarkLink`;
+}
+
+/* ---------- 工具 ---------- */
+let lastLine = '';
+function log(s, replace) {
+  const el = $('log');
+  el.textContent += s + '\n'; lastLine = s;
+  el.scrollTop = el.scrollHeight;
+}
+function esc(s) { return (s || '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+function fmt(n) {
+  if (n >= 1 << 30) return (n / (1 << 30)).toFixed(2) + ' GB';
+  if (n >= 1 << 20) return (n / (1 << 20)).toFixed(1) + ' MB';
+  if (n >= 1024) return (n / 1024).toFixed(1) + ' KB';
+  return n + ' B';
+}
+</script>
+</body>
+</html>

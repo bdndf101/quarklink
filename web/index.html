@@ -1,0 +1,216 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>夸克分享导出</title>
+<style>
+:root {
+  --bg: #f5f6f8; --card: #fff; --fg: #1c1e21; --sub: #6b7280;
+  --line: #e4e6ea; --acc: #3b82f6; --acc2: #2563eb; --ok: #10b981; --err: #ef4444;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #15171a; --card: #1f2226; --fg: #e6e8ea; --sub: #8b929b;
+    --line: #303438; --acc: #60a5fa; --acc2: #3b82f6; --ok: #34d399; --err: #f87171;
+  }
+}
+* { box-sizing: border-box; margin: 0; }
+body {
+  background: var(--bg); color: var(--fg);
+  font: 14px/1.6 system-ui, "Segoe UI", "Microsoft YaHei", sans-serif;
+  padding: 18px; max-width: 860px; margin: 0 auto;
+}
+.card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; margin-bottom: 12px; }
+h1 { font-size: 17px; font-weight: 600; display: flex; align-items: center; gap: 8px; margin-bottom: 12px; }
+.dot { width: 9px; height: 9px; border-radius: 50%; background: var(--sub); flex: none; }
+.dot.on { background: var(--ok); box-shadow: 0 0 6px var(--ok); }
+.row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+input[type=text] {
+  flex: 1; min-width: 200px; padding: 7px 10px; border: 1px solid var(--line);
+  border-radius: 7px; background: var(--bg); color: var(--fg); outline: none;
+  transition: border-color .18s;
+}
+input[type=text]:focus { border-color: var(--acc); }
+input.small { flex: none; width: 90px; }
+button {
+  padding: 7px 14px; border: none; border-radius: 7px; cursor: pointer;
+  background: var(--acc); color: #fff; font-size: 13px;
+  transition: background .18s, opacity .18s;
+}
+button:hover { background: var(--acc2); }
+button.ghost { background: transparent; color: var(--sub); border: 1px solid var(--line); }
+button.ghost:hover { color: var(--fg); background: var(--bg); }
+button:disabled { opacity: .45; cursor: not-allowed; }
+.sub { color: var(--sub); font-size: 12px; }
+.breadcrumb { padding: 4px 2px 8px; color: var(--sub); font-size: 13px; cursor: pointer; }
+.breadcrumb b { color: var(--fg); font-weight: 500; }
+table { width: 100%; border-collapse: collapse; }
+td { padding: 6px 6px; border-top: 1px solid var(--line); font-size: 13px; vertical-align: middle; }
+tr:hover td { background: color-mix(in srgb, var(--acc) 6%, transparent); }
+td.sz { color: var(--sub); text-align: right; white-space: nowrap; width: 90px; }
+td.box { width: 28px; }
+td.nm { cursor: pointer; word-break: break-all; }
+.folder { color: var(--acc); }
+#log {
+  font: 12px/1.7 Consolas, monospace; white-space: pre-wrap; word-break: break-all;
+  max-height: 220px; overflow-y: auto; padding: 8px 10px; border-radius: 7px;
+  background: var(--bg); min-height: 60px;
+}
+.spin { display: inline-block; width: 13px; height: 13px; border: 2px solid var(--line); border-top-color: var(--acc); border-radius: 50%; animation: r .8s linear infinite; vertical-align: -2px; margin-right: 6px; }
+@keyframes r { to { transform: rotate(360deg); } }
+.hide { display: none; }
+</style>
+</head>
+<body>
+
+<div class="card">
+  <h1>夸克 / 百度分享导出 <span class="dot" id="authdot"></span><span class="sub" id="authname"></span></h1>
+  <div class="row" style="margin-top:2px">
+    <span class="sub" id="bduss" style="cursor:pointer" onclick="bdussToggle()">百度 BDUSS:未设置 ▸</span>
+  </div>
+  <div class="row hide" id="bdussRow" style="margin-top:6px">
+    <input type="text" id="bdussIn" placeholder="粘贴 BDUSS(pan.baidu.com 登录后 F12 复制整串 Cookie)" style="min-width:280px;flex:1">
+    <button class="ghost" onclick="bdussSave()">保存</button>
+  </div>
+  <div class="row">
+    <input type="text" id="url" placeholder="pan.quark.cn/s/… 或 pan.baidu.com/s/…(可含提取码)" spellcheck="false">
+    <input type="text" class="small" id="pwd" placeholder="提取码">
+    <button id="btnParse">解析</button>
+  </div>
+  <div class="sub" style="margin-top:8px">自动识别夸克/百度 · 流程:转存到网盘 → 下载到本地(网页可关,后台继续)</div>
+</div>
+
+<div class="card hide" id="fileCard">
+  <div class="breadcrumb" id="crumb"></div>
+  <table id="tbl"></table>
+  <div class="row" style="margin-top:10px">
+    <button class="ghost" id="btnAll">全选</button>
+    <button class="ghost" id="btnNone">全不选</button>
+    <span class="sub" style="margin-left:auto">存到:</span>
+    <input type="text" id="outdir" value="D:\QuarkLink\downloads" style="flex:none;min-width:280px">
+    <button id="btnRun">转存并下载 →</button>
+  </div>
+</div>
+
+<div class="card hide" id="logCard">
+  <div class="row" style="margin-bottom:8px">
+    <span id="runstate"></span>
+  </div>
+  <div id="log"></div>
+</div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+let curDir = '0', dirStack = [], title = '', urlCache = '', pwdCache = '';
+let polling = null, isBaidu = false;
+
+function bdussToggle() { $('bdussRow').classList.toggle('hide'); }
+async function bdussSave() {
+  const v = $('bdussIn').value.trim();
+  if (!v) return;
+  const r = await post('/api/bdcookie', { bduss: v });
+  $('bduss').textContent = r.ok ? '百度 BDUSS:已设置 ▸' : '百度 BDUSS:保存失败 ▸';
+  $('bdussRow').classList.add('hide');
+}
+fetch('/api/bdcookie').then(r => r.json()).then(a => {
+  if (a.ok && a.len) $('bduss').textContent = '百度 BDUSS:已设置 ▸';
+});
+
+fetch('/api/status').then(r => r.json()).then(a => {
+  $('authdot').classList.toggle('on', a.ok);
+  $('authname').textContent = a.ok ? (a.nick ? '已授权:' + a.nick : '已授权') : '未授权(联系助手重新授权)';
+});
+
+$('btnParse').onclick = async () => {
+  const url = $('url').value.trim(), pwd = $('pwd').value.trim();
+  isBaidu = /pan\.baidu\.com/.test(url);
+  if (!isBaidu && !/pan\.quark\.cn\/s\//.test(url)) { alert('链接应为 pan.quark.cn/s/… 或 pan.baidu.com/s/…'); return; }
+  $('btnParse').disabled = true; $('btnParse').textContent = '解析中';
+  try {
+    const r = await post('/api/detail', { url, passcode: pwd, pdir_fid: '0' });
+    if (!r.ok) { alert('解析失败:' + r.msg + (r.code === -1408 ? '(可能未授权或需要提取码)' : '')); return; }
+    urlCache = url; pwdCache = pwd; title = r.title; curDir = '0'; dirStack = [];
+    render(r.files);
+  } catch { alert('网络错误'); }
+  finally { $('btnParse').disabled = false; $('btnParse').textContent = '解析'; }
+};
+
+function render(files) {
+  $('fileCard').classList.remove('hide');
+  const c = $('crumb');
+  let path = dirStack.map(d => d.name).join(' / ');
+  c.innerHTML = `<b>${esc(title || '分享')}</b>` + (path ? ' / ' + esc(path) : '');
+  c.onclick = () => { if (!dirStack.length) return; dirStack.pop(); enterDir(dirStack.length ? dirStack[dirStack.length - 1].fid : '0', true); };
+
+  const rows = files.map((f, i) => {
+    const sz = f.file ? fmt(f.size) : `目录 ${f.count} 项`;
+    return `<tr><td class="box"><input type="checkbox" data-i="${i}"></td>` +
+      `<td class="nm ${f.file ? '' : 'folder'}" data-i="${i}">${f.file ? '' : '📁 '}${esc(f.name)}</td>` +
+      `<td class="sz">${sz}</td></tr>`;
+  }).join('');
+  $('tbl').innerHTML = rows;
+  $('tbl').querySelectorAll('td.nm').forEach(td => {
+    td.onclick = () => {
+      const f = files[+td.dataset.i];
+      if (!f.file) { dirStack.push({ fid: curDir, name: f.name }); enterDir(f.fid, false); }
+    };
+  });
+  window._files = files;
+}
+
+async function enterDir(fid, isUp) {
+  curDir = fid;
+  const r = await post('/api/detail', { url: urlCache, passcode: pwdCache, pdir_fid: fid });
+  if (!r.ok) { alert(r.msg); return; }
+  render(r.files);
+}
+
+$('btnAll').onclick = () => tick(true);
+$('btnNone').onclick = () => tick(false);
+function tick(v) { document.querySelectorAll('#tbl input[type=checkbox]').forEach(c => c.checked = v); }
+
+$('btnRun').onclick = async () => {
+  const picks = [];
+  document.querySelectorAll('#tbl input[type=checkbox]').forEach((c, i) => {
+    if (c.checked) picks.push({ fid: window._files[i].fid, name: window._files[i].name });
+  });
+  if (!picks.length) { alert('先勾选要导出的文件/目录'); return; }
+  const r = await post('/api/start', { url: urlCache, passcode: pwdCache, picks, outdir: $('outdir').value.trim() });
+  if (!r.ok) { alert(r.msg); return; }
+  $('logCard').classList.remove('hide');
+  $('log').textContent = '';
+  $('btnRun').disabled = true;
+  startPoll(r.id);
+};
+
+function startPoll(id) {
+  let since = 0;
+  if (polling) clearInterval(polling);
+  polling = setInterval(async () => {
+    const r = await fetch(`/api/progress?id=${id}&since=${since}`).then(x => x.json());
+    if (!r.ok) return;
+    if (r.lines.length) {
+      const atBottom = $('log').scrollTop + $('log').clientHeight >= $('log').scrollHeight - 30;
+      $('log').textContent += r.lines.map(l => l.text).join('\n') + '\n';
+      since = r.total;
+      if (atBottom) $('log').scrollTop = $('log').scrollHeight;
+    }
+    $('runstate').innerHTML = r.done
+      ? (r.success ? '<span style="color:var(--ok)">✔ 完成</span>' : '<span style="color:var(--err)">✘ 有失败项</span>')
+      : '<span class="spin"></span>进行中';
+    if (r.done) { clearInterval(polling); polling = null; $('btnRun').disabled = false; }
+  }, 700);
+}
+
+function post(u, d) { return fetch(u, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(d) }).then(x => x.json()); }
+function esc(s) { return (s || '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); }
+function fmt(n) {
+  if (n >= 1 << 30) return (n / (1 << 30)).toFixed(2) + ' GB';
+  if (n >= 1 << 20) return (n / (1 << 20)).toFixed(1) + ' MB';
+  if (n >= 1024) return (n / 1024).toFixed(1) + ' KB';
+  return n + ' B';
+}
+</script>
+</body>
+</html>

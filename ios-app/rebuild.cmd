@@ -1,0 +1,3 @@
+@echo off
+rem rebuild and repack QuarkLink-v1.4-unsigned.ipa (versioned filename)
+wsl -d Ubuntu -- bash -lc "cd /mnt/d/QuarkLink/ios-app && export THEOS=/root/theos && make FINALPACKAGE=1 2>&1 | tail -3 && cp Resources/Info.plist Resources/index.html icons/AppIcon-*.png .theos/obj/QuarkLink.app/ && rm -rf .theos/obj/QuarkLink.app/QuarkLink.dSYM && cd .theos/obj && rm -rf Payload && mkdir -p Payload && cp -R QuarkLink.app Payload/ && rm -f /mnt/d/QuarkLink/QuarkLink-v1.4-unsigned.ipa && zip -qr /mnt/d/QuarkLink/QuarkLink-v1.4-unsigned.ipa Payload && unzip -l /mnt/d/QuarkLink/QuarkLink-v1.4-unsigned.ipa | tail -4"
